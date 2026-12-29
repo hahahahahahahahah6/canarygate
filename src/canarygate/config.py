@@ -21,6 +21,8 @@ canarygate probes independently.
 from __future__ import annotations
 
 import json
+import math
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,6 +37,8 @@ class HookSpec:
     command: str         # shell command run for the hook
     source: str = ""     # settings file path, for reporting
     raw: dict = field(default_factory=dict)
+    hook_type: str = "command"
+    timeout: float | None = None
 
 
 class ConfigError(Exception):
@@ -47,7 +51,7 @@ def load_settings(path: str | Path) -> list[HookSpec]:
     if not p.is_file():
         raise ConfigError(f"settings file not found: {p}")
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as exc:
         raise ConfigError(f"{p}: invalid JSON: {exc}") from exc
     if not isinstance(data, dict):
@@ -74,6 +78,7 @@ def normalize(sections: dict, source: str = "") -> list[HookSpec]:
     specs: list[HookSpec] = []
     if not isinstance(sections, dict):
         raise ConfigError(f"{source}: 'hooks' section must be an object")
+    counters: dict[tuple[str, str], int] = {}
     for event, entries in sections.items():
         if not isinstance(entries, list):
             raise ConfigError(f"{source}: hooks[{event!r}] must be a list")
@@ -81,13 +86,31 @@ def normalize(sections: dict, source: str = "") -> list[HookSpec]:
             if not isinstance(entry, dict):
                 raise ConfigError(f"{source}: hooks[{event!r}][{i}] must be an object")
             matcher = entry.get("matcher", "")
-            for j, hook in enumerate(entry.get("hooks", [])):
+            if not isinstance(matcher, str):
+                raise ConfigError(f"{source}: matcher must be a string")
+            hooks = entry.get("hooks", [entry] if "command" in entry else [])
+            if not isinstance(hooks, list):
+                raise ConfigError(f"{source}: hooks[{event!r}][{i}].hooks must be a list")
+            for j, hook in enumerate(hooks):
                 if not isinstance(hook, dict):
                     raise ConfigError(
                         f"{source}: hooks[{event!r}][{i}].hooks[{j}] must be an object"
                     )
                 command = hook.get("command", "")
-                name = f"{event}[{matcher or '*'}]#{j}"
+                if not isinstance(command, str):
+                    raise ConfigError(f"{source}: command must be a string")
+                args = hook.get("args", [])
+                if not isinstance(args, list) or any(not isinstance(arg, str) for arg in args):
+                    raise ConfigError(f"{source}: args must be a list of strings")
+                if args:
+                    command = " ".join([shlex.quote(command)] + [shlex.quote(arg) for arg in args])
+                timeout = hook.get("timeout")
+                if "timeout" in hook and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0):
+                    raise ConfigError(f"{source}: timeout must be a positive finite number")
+                key = (event, matcher or "*")
+                index = counters.get(key, 0)
+                counters[key] = index + 1
+                name = f"{event}[{matcher or '*'}]#{index}"
                 specs.append(
                     HookSpec(
                         name=name,
@@ -96,6 +119,8 @@ def normalize(sections: dict, source: str = "") -> list[HookSpec]:
                         command=str(command or ""),
                         source=source,
                         raw=hook,
+                        hook_type=hook.get("type", "command"),
+                        timeout=timeout,
                     )
                 )
     return specs
