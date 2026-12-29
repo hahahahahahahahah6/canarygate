@@ -26,6 +26,7 @@ ALIVE = "ALIVE"
 DEAD = "WIRED-BUT-DEAD"
 OVERFIRE = "OVERFIRE"
 MISCONFIGURED = "MISCONFIGURED"
+SKIPPED = "SKIPPED"
 
 
 @dataclass
@@ -63,6 +64,9 @@ def analyze(spec: HookSpec, findings: list[Finding], probe: ProbeResult) -> Gate
                 fixes.append(finding.fix)
         else:
             warnings.append(finding.message)
+
+    if spec.hook_type != "command":
+        return GateResult(spec, SKIPPED, [probe.skip_reason], [], _dedupe(warnings))
 
     # Fatal static problems decide the verdict on their own.
     static_errors = [f for f in findings if f.severity == "error"]
