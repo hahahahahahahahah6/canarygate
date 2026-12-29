@@ -12,11 +12,12 @@ Exit codes: 0 = all gates alive; 1 = a gate needs attention; 2 = fatal error.
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
 from . import __version__
-from .analyzer import ALIVE, analyze_all
+from .analyzer import ALIVE, SKIPPED, analyze_all
 from .config import ConfigError, HookSpec, load_settings
 from .prober import new_marker, probe_all, probe_hook
 from .report import json_report, text_report
@@ -80,6 +81,16 @@ if __name__ == "__main__":
 '''
 
 
+def _positive_timeout(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("timeout must be a positive finite number")
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("timeout must be a positive finite number")
+    return number
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="canarygate",
@@ -92,7 +103,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     def add_common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--settings", default="settings.json",
                        help="settings.json with a hooks section (default: settings.json)")
-        p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
+        p.add_argument("--timeout", type=_positive_timeout, default=DEFAULT_TIMEOUT,
                        help=f"per-hook probe timeout in seconds (default: {DEFAULT_TIMEOUT})")
         p.add_argument("--marker",
                        help="canary marker string (default: random per run)")
@@ -110,6 +121,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     init_p = sub.add_parser("init", help="scaffold example settings + hooks")
     init_p.add_argument("--dir", default=".",
                         help="directory to scaffold into (default: .)")
+
+    init_p.add_argument("--force", action="store_true", help="overwrite existing scaffold files")
 
     # `canarygate` with no subcommand == `canarygate run`
     effective = list(argv)
@@ -144,7 +157,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(json_report(results, marker, args.settings), end="")
     else:
         print(text_report(results, marker), end="")
-    return 0 if all(r.status == ALIVE for r in results) else 1
+    return 0 if all(r.status in (ALIVE, SKIPPED) for r in results) else 1
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
@@ -183,16 +196,15 @@ def cmd_init(args: argparse.Namespace) -> int:
     root = Path(args.dir)
     hooks_dir = root / "hooks"
     hooks_dir.mkdir(parents=True, exist_ok=True)
-    (hooks_dir / "alive_gate.py").write_text(ALIVE_GATE, encoding="utf-8")
-    (hooks_dir / "dead_gate.py").write_text(DEAD_GATE, encoding="utf-8")
     settings_path = root / "settings.json"
-    if settings_path.exists():
-        print(f"canarygate: {settings_path} already exists, not overwritten")
-    else:
-        settings_path.write_text(EXAMPLE_SETTINGS, encoding="utf-8")
-        print(f"canarygate: wrote {settings_path}")
-    print(f"canarygate: wrote {hooks_dir / 'alive_gate.py'}")
-    print(f"canarygate: wrote {hooks_dir / 'dead_gate.py'}")
+    for path, content in ((settings_path, EXAMPLE_SETTINGS),
+                          (hooks_dir / "alive_gate.py", ALIVE_GATE),
+                          (hooks_dir / "dead_gate.py", DEAD_GATE)):
+        if path.exists() and not args.force:
+            print(f"canarygate: {path} already exists, skipped")
+        else:
+            path.write_text(content, encoding="utf-8")
+            print(f"canarygate: wrote {path}")
     print("Try: canarygate run --settings " + str(settings_path))
     return 0
 
