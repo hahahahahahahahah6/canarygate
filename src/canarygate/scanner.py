@@ -16,6 +16,7 @@ dynamic proof comes from :mod:`canarygate.prober`.
 from __future__ import annotations
 
 import re
+import os
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,7 +46,19 @@ def _resolve_command(command: str, base_dir: Path) -> tuple[bool, str]:
     if not parts:
         return False, "command is empty"
 
+    while parts and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", parts[0]):
+        parts.pop(0)
+    if not parts:
+        return False, "command is empty"
+    def expand(value: str) -> str:
+        project = base_dir.parent if base_dir.name == ".claude" else base_dir
+        return os.path.expanduser(value.replace("${CLAUDE_PROJECT_DIR}", str(project)).replace("$HOME", str(Path.home())))
+    if len(parts) >= 4 and parts[0] == "cd" and parts[2] == "&&":
+        directory = Path(expand(parts[1]))
+        return _resolve_command(shlex.join(parts[3:]), directory if directory.is_absolute() else base_dir / directory)
     exe = parts[0]
+    if exe in ("bash", "sh") and len(parts) >= 3 and parts[1] == "-c":
+        return _resolve_command(parts[2], base_dir)
     # `python3 -m module ...` — module existence is checked at probe time
     if exe in ("python", "python3") and len(parts) > 2 and parts[1] == "-m":
         mod = parts[2]
@@ -56,17 +69,17 @@ def _resolve_command(command: str, base_dir: Path) -> tuple[bool, str]:
     for tok in parts[1:]:
         if tok.startswith("-"):
             continue
-        if "/" in tok or "\\" in tok or tok.endswith((".py", ".sh", ".js", ".ts", ".rb")):
+        if "/" in tok or "\\" in tok or tok.endswith((".py", ".sh", ".js", ".ts", ".rb", ".mjs", ".cjs", ".mts", ".cts")):
             script_tok = tok
             break
     if script_tok is not None:
-        for cand in (Path(script_tok), base_dir / script_tok):
+        for cand in (base_dir / expand(script_tok),):
             if cand.is_file():
                 return True, f"script file: {cand}"
         return False, f"script file not found: {script_tok}"
     # absolute or relative path to an executable script
-    if "/" in exe or "\\" in exe:
-        for cand in (Path(exe), base_dir / exe):
+    if "/" in exe or "\\" in exe or exe.endswith((".py", ".sh", ".js", ".ts", ".rb", ".mjs", ".cjs", ".mts", ".cts")):
+        for cand in (base_dir / expand(exe),):
             if cand.is_file():
                 return True, f"script file: {cand}"
         return False, f"script file not found: {exe}"
@@ -89,7 +102,7 @@ def _inspect_script(command: str, base_dir: Path) -> list[Finding]:
     script_path: Path | None = None
     for tok in parts:
         for cand in (Path(tok), base_dir / tok):
-            if cand.is_file() and cand.suffix in (".py", ".sh", ".js", ".ts", ".rb"):
+            if cand.is_file() and cand.suffix in (".py", ".sh", ".js", ".ts", ".rb", ".mjs", ".cjs", ".mts", ".cts"):
                 script_path = cand
                 break
         if script_path:
@@ -143,6 +156,9 @@ def scan_hook(spec: HookSpec) -> list[Finding]:
     findings: list[Finding] = []
     base_dir = Path(spec.source).parent if spec.source else Path.cwd()
 
+    if spec.hook_type != "command":
+        return [Finding("info", "not-probeable", f"{spec.name}: {spec.hook_type} hook is not probeable; only command hooks are supported.")]
+
     # 1. command wiring
     ok, detail = _resolve_command(spec.command, base_dir)
     if not ok:
@@ -156,9 +172,20 @@ def scan_hook(spec: HookSpec) -> list[Finding]:
             )
         )
 
+    try:
+        parts = shlex.split(spec.command)
+        while parts and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", parts[0]):
+            parts.pop(0)
+        if parts and ("/" in parts[0] or "\\" in parts[0]):
+            direct = base_dir / os.path.expanduser(parts[0])
+            if direct.is_file() and not os.access(direct, os.X_OK):
+                findings.append(Finding("warning", "script-not-executable", f"{direct}: direct script is not executable."))
+    except ValueError:
+        pass
+
     # 2. matcher validity
     try:
-        pattern = re.compile(spec.matcher) if spec.matcher else None
+        pattern = re.compile(spec.matcher) if spec.matcher and spec.matcher != "*" else None
     except re.error as exc:
         findings.append(
             Finding(
