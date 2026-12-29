@@ -4,10 +4,10 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from .analyzer import ALIVE, DEAD, GateResult
+from .analyzer import ALIVE, DEAD, SKIPPED, GateResult
 
 
-STATUS_GLYPH = {ALIVE: "OK", DEAD: "DEAD", "OVERFIRE": "OVER", "MISCONFIGURED": "CFG!"}
+STATUS_GLYPH = {ALIVE: "OK", DEAD: "DEAD", "OVERFIRE": "OVER", "MISCONFIGURED": "CFG!", SKIPPED: "SKIP"}
 
 
 def text_report(results: list[GateResult], marker: str) -> str:
@@ -26,7 +26,7 @@ def text_report(results: list[GateResult], marker: str) -> str:
         for warn in res.warnings:
             lines.append(f"{'':<48} ! {warn[:58]}")
     lines.append("")
-    dead = [r for r in results if r.status != ALIVE]
+    dead = [r for r in results if r.status not in (ALIVE, SKIPPED)]
     if dead:
         lines.append(f"{len(dead)} of {len(results)} gate(s) need attention:")
         for res in dead:
@@ -34,7 +34,7 @@ def text_report(results: list[GateResult], marker: str) -> str:
             for fix in res.fixes:
                 lines.append(f"      fix: {fix}")
     else:
-        lines.append(f"All {len(results)} gate(s) alive.")
+        lines.append(f"{sum(r.status == ALIVE for r in results)} gate(s) alive; {sum(r.status == SKIPPED for r in results)} skipped.")
     return "\n".join(lines) + "\n"
 
 
@@ -48,7 +48,8 @@ def json_report(results: list[GateResult], marker: str, settings: str) -> str:
             "total": len(results),
             "alive": sum(1 for r in results if r.status == ALIVE),
             "dead": sum(1 for r in results if r.status == DEAD),
-            "needs_attention": sum(1 for r in results if r.status != ALIVE),
+            "skipped": sum(1 for r in results if r.status == SKIPPED),
+            "needs_attention": sum(1 for r in results if r.status not in (ALIVE, SKIPPED)),
         },
         "gates": [
             {
@@ -56,6 +57,7 @@ def json_report(results: list[GateResult], marker: str, settings: str) -> str:
                 "event": r.hook.event,
                 "matcher": r.hook.matcher,
                 "command": r.hook.command,
+                "hook_type": r.hook.hook_type,
                 "status": r.status,
                 "evidence": r.evidence,
                 "fixes": r.fixes,
