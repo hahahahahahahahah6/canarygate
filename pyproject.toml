@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "canarygate"
-version = "0.1.0"
+version = "0.2.0"
 description = "Hook/gate liveness validator: canary probes + synthetic events that catch wired-but-dead gates"
 readme = "README.md"
 requires-python = ">=3.9"
