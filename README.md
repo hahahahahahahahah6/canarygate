@@ -89,3 +89,25 @@ This sits next to two sibling tools, and they test different things:
 ## License
 
 MIT — see `LICENSE`.
+
+
+## What changed in 0.2.0
+
+- Duplicate event/matcher groups receive unique hook names. Settings files may
+  contain a UTF-8 BOM, a direct `command` shorthand, and command-plus-`args`
+  arrays; arguments are shell quoted. Per-hook positive finite `timeout` values
+  cap the CLI probe timeout.
+- Tool probes select a tool from a literal matcher or literal alternation and
+  put the marker in tool-specific input fields. Complex regexes are tested
+  against Bash. A literal that is a near-miss of a known tool name
+  (`Bashh`, `Editt`) is treated as a typo and reported as never routing,
+  while genuinely unknown literals (custom/MCP tools) are probed as
+  themselves. Non-command hook types are reported as skipped.
+- Decisions support `decision` (`block`, `deny`, `approve`, `allow`), top-level
+  `permissionDecision`, and `hookSpecificOutput.permissionDecision`. `ask` is
+  treated as blocking and noted in the reason; `continue: false` also blocks.
+  JSON objects on individual log lines are supported; the last decision wins.
+- Commands run in the settings file's directory when it exists. `init --force`
+  overwrites existing scaffold files; without it existing files are skipped.
+- Static checks recognize common shell wrappers, environment assignments, and
+  expanded home and project paths.
